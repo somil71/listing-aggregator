@@ -6,6 +6,27 @@ if (!process.env.DATABASE_URL) {
   throw new Error('DATABASE_URL is not set — see .env');
 }
 
+// Boot-time sanity check: a truncated/mangled DATABASE_URL doesn't fail here —
+// pg-connection-string parses garbage like "c" into { host: 'base' } and every
+// later query dies with a cryptic "getaddrinfo ENOTFOUND base". Detect it once
+// at boot and say exactly what's wrong (with credentials masked).
+try {
+  const u = new URL(process.env.DATABASE_URL);
+  if (!/^postgres(ql)?:$/.test(u.protocol) || !u.hostname || !u.hostname.includes('.')) {
+    console.error(
+      `[pg pool] DATABASE_URL looks malformed: protocol=${u.protocol} host=${u.hostname || '(empty)'} ` +
+      `len=${process.env.DATABASE_URL.length}. Every Postgres query will fail until the env value is fixed.`
+    );
+  }
+} catch (_) {
+  console.error(
+    `[pg pool] DATABASE_URL is not a valid URL (len=${process.env.DATABASE_URL.length}, ` +
+    `starts with ${JSON.stringify(process.env.DATABASE_URL.slice(0, 4))}…). ` +
+    'It was probably truncated when pasted into the host dashboard. ' +
+    "Expect \"getaddrinfo ENOTFOUND base\" on every query until it's replaced."
+  );
+}
+
 // TLS: Neon's pooler endpoint uses a CA not in Node's default bundle, so we
 // disable host verification by default. Set PG_SSL_REJECT_UNAUTHORIZED=true
 // when connecting to a self-managed Postgres with a known CA chain.

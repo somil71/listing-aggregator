@@ -1107,13 +1107,49 @@ async function dispatchCmd(cmd) {
           // it runs while a backfill is mid-openChat on the same page, one
           // destroys the other's execution context ("Promise was collected").
           if (typeof activeClient.getAllChats === 'function') {
-            try { return (await withTimeout(activeClient.getAllChats(), 90_000)) || []; } catch (_) {}
+            try {
+              const r = (await withTimeout(activeClient.getAllChats(), 90_000)) || [];
+              if (r.length) return r;
+            } catch (_) {}
           }
           if (typeof activeClient.listChats === 'function') {
-            try { return (await withTimeout(activeClient.listChats(), 90_000)) || []; } catch (_) {}
+            try {
+              const r = (await withTimeout(activeClient.listChats(), 90_000)) || [];
+              if (r.length) return r;
+            } catch (_) {}
+          }
+          // Last resort: getAllGroups goes through WPP.chat.list({onlyGroups:true})
+          // + ensureGroup — a different store path that sometimes hydrates before
+          // the full chat list does on a freshly-linked session.
+          if (typeof activeClient.getAllGroups === 'function') {
+            try { return (await withTimeout(activeClient.getAllGroups(), 60_000)) || []; } catch (_) {}
           }
           return [];
         });
+
+        // Store-level probe: read WA Web's internal ChatStore directly, bypassing
+        // all the serialization layers. This tells us definitively WHERE a
+        // "0 groups" result comes from:
+        //   chatCount === 0            → the store itself is empty — the phone has
+        //                                not synced the chat list to this linked
+        //                                device yet (phone offline / battery-
+        //                                restricted / fresh-link lag). No API
+        //                                choice can fix that.
+        //   chatCount > 0, groups = 0  → store has chats but our fetch/serialize
+        //                                path is losing them — a code bug to fix.
+        const probeStore = async () => {
+          try {
+            return await withTimeout(activeClient.page.evaluate(() => ({
+              chatCount:  (typeof WPP !== 'undefined' && WPP.whatsapp?.ChatStore?.length) ?? -1,
+              groupCount: (typeof WPP !== 'undefined' && WPP.whatsapp?.ChatStore?.getModelsArray?.()
+                            ?.filter(c => c.id?.server === 'g.us').length) ?? -1,
+              mainReady:  (typeof WPP !== 'undefined' && WPP.conn?.isMainReady?.()) ?? null,
+              authenticated: (typeof WPP !== 'undefined' && WPP.conn?.isAuthenticated?.()) ?? null,
+            })), 10_000);
+          } catch (e) {
+            return { probeError: e.message };
+          }
+        };
 
         const filterGroups = (chats) => chats
           .filter(c =>
@@ -1150,6 +1186,14 @@ async function dispatchCmd(cmd) {
           if (groups.length > best.length) best = groups;
           if (attempts === 1) {
             process.stderr.write(`[bridge] get_groups: first fetch → ${groups.length} groups\n`);
+          }
+          // When the fetch comes back empty, probe the raw store so the log says
+          // WHY: empty store = phone hasn't synced (not a code problem); populated
+          // store with 0 fetched = serialization bug on our side.
+          if (groups.length === 0) {
+            const probe = await probeStore();
+            process.stderr.write(`[bridge] get_groups: store probe ${JSON.stringify(probe)}\n`);
+            emit('groups_store_probe', { attempt: attempts, ...probe });
           }
           emit('groups_progress', {
             attempt: attempts,

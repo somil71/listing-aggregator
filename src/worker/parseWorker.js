@@ -305,6 +305,35 @@ async function recoverOrphanedMessages() {
   return count;
 }
 
+// Log-spam guard: when Postgres is down/misconfigured, the reaper and
+// direct-poll fail with the SAME message every cycle and flood the host's
+// log stream (observed: hundreds of identical "getaddrinfo ENOTFOUND base"
+// lines). Log the first occurrence, then every 10th, with a repeat counter —
+// and log loudly when the error finally changes or clears.
+const _errStreak = new Map(); // tag → { msg, count }
+function warnDeduped(tag, msg) {
+  const prev = _errStreak.get(tag);
+  if (prev && prev.msg === msg) {
+    prev.count++;
+    if (prev.count % 10 === 0) {
+      console.warn(`[parseWorker] ${tag} error (x${prev.count}, still failing): ${msg}`);
+    }
+    return;
+  }
+  if (prev && prev.count > 1) {
+    console.warn(`[parseWorker] ${tag}: previous error cleared after ${prev.count} repeats ("${prev.msg}")`);
+  }
+  _errStreak.set(tag, { msg, count: 1 });
+  console.warn(`[parseWorker] ${tag} error: ${msg}`);
+}
+function clearErrStreak(tag) {
+  const prev = _errStreak.get(tag);
+  if (prev && prev.count > 1) {
+    console.warn(`[parseWorker] ${tag}: recovered after ${prev.count} failure(s)`);
+  }
+  _errStreak.delete(tag);
+}
+
 async function loop() {
   // Recover any raw_messages that exist in Postgres but never made it into
   // listings (missed enqueue, lost queue, first-boot without Upstash, etc.).
@@ -315,8 +344,8 @@ async function loop() {
     // queue (BRPOP returns null every 5s) so recovery doesn't wait for traffic.
     if (Date.now() - lastReapAt > REAP_INTERVAL_MS) {
       lastReapAt = Date.now();
-      try { await reapStuckJobs(); }
-      catch (e) { console.warn('[parseWorker] reaper error:', e.message); }
+      try { await reapStuckJobs(); clearErrStreak('reaper'); }
+      catch (e) { warnDeduped('reaper', e.message); }
     }
 
     // Postgres-direct fallback — process orphaned raw_messages even when
@@ -324,8 +353,8 @@ async function loop() {
     // (lastDirectPollAt starts at 0) and then every DIRECT_POLL_INTERVAL_MS.
     if (Date.now() - lastDirectPollAt > DIRECT_POLL_INTERVAL_MS) {
       lastDirectPollAt = Date.now();
-      try { await processOrphansDirect(); }
-      catch (e) { console.warn('[parseWorker] direct-poll error:', e.message); }
+      try { await processOrphansDirect(); clearErrStreak('direct-poll'); }
+      catch (e) { warnDeduped('direct-poll', e.message); }
     }
 
     let job = null;
