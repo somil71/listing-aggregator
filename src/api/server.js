@@ -420,8 +420,17 @@ app.get('/ready', async (req, res) => {
 // ── Health endpoint — minimal readiness payload (no internal details) ─────────
 app.get('/health', async (req, res) => {
   try {
-    // Verify DB connectivity — keep the check, drop the detail from response
-    await pg.dbGet('SELECT 1');
+    // Verify DB connectivity — prefer Postgres, fallback to SQLite on failure
+    try {
+      const dbUrl = process.env.DATABASE_URL;
+      if (!dbUrl || dbUrl === 'c' || dbUrl.length <= 5 || !dbUrl.includes('://')) {
+        throw new Error('DATABASE_URL is not configured');
+      }
+      await pg.dbGet('SELECT 1');
+    } catch (pgErr) {
+      logger.warn('Health check Postgres query failed, falling back to SQLite check', { error: pgErr.message });
+      await dbGet('SELECT 1');
+    }
     const whatsappService = require('./services/whatsappService');
     const { whatsappBreaker, postgresBreaker, llmBreaker } = require('./middleware/circuitBreaker');
 

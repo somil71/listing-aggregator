@@ -70,7 +70,7 @@ async function runSecurity() {
   // Verify listings table still exists after injection attempts
   try {
     const r = await request('GET', '/health');
-    check('listings table survived injection attempts', r.body?.database?.connected === true);
+    check('listings table survived injection attempts', r.status === 200 && r.body?.success === true && r.body?.status === 'ok');
   } catch {}
 
   // ── 5.2 XSS Prevention ──────────────────────────────────────────────
