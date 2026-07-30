@@ -1101,15 +1101,30 @@ async function dispatchCmd(cmd) {
         // listChats({onlyGroups:true}) returns just the groups — far smaller and
         // it settles in seconds.
         const fetchGroupChats = async () => withPageLock(async () => {
-          // getAllChats() is the method that actually returns this account's
-          // chats on WA Web 2.x — listChats({onlyGroups:true}) came back EMPTY
-          // (deploy logs: "first fetch → 0 groups"), and chaining the other
-          // methods first just burned a 20s timeout each before reaching
-          // getAllChats anyway (the ~60s-per-iteration stall). Call it directly
-          // and filter for groups ourselves below.
-          // withPageLock: getAllChats is a heavy CDP sweep over ~500 chats; if
-          // it runs while a backfill is mid-openChat on the same page, one
-          // destroys the other's execution context ("Promise was collected").
+          // Try direct page evaluation first – it is instant (<500ms) and bypasses heavy CDP serialization overhead
+          try {
+            const direct = await withTimeout(activeClient.page.evaluate(() => {
+              if (typeof WPP === 'undefined' || !WPP.whatsapp?.ChatStore) return [];
+              return WPP.whatsapp.ChatStore.getModelsArray()
+                .filter(c => c.isGroup === true || c.id?.server === 'g.us')
+                .map(c => ({
+                  id: c.id?._serialized || (typeof c.id === 'string' ? c.id : ''),
+                  name: c.name || c.formattedTitle || c.contact?.name || c.contact?.pushname || '(unknown)',
+                  isGroup: true,
+                  groupMetadata: {
+                    participants: c.groupMetadata?.participants || []
+                  }
+                }));
+            }), 15_000);
+            if (direct && direct.length > 0) {
+              process.stderr.write(`[bridge] get_groups: evaluated direct page store -> found ${direct.length} groups\n`);
+              return direct;
+            }
+          } catch (e) {
+            process.stderr.write(`[bridge] get_groups: direct page evaluation failed: ${e.message}\n`);
+          }
+
+          // Fallback to library methods
           if (typeof activeClient.getAllChats === 'function') {
             try {
               const r = (await withTimeout(activeClient.getAllChats(), 90_000)) || [];

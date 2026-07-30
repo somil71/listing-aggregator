@@ -1393,6 +1393,7 @@ app.use((req, res, next) => {
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
   logger.error('Unhandled error', { method: req.method, path: req.path, error: err.message });
+  if (res.headersSent) return;
   res.status(err.status || 500).json({ success: false, error: 'Internal server error' });
 });
 

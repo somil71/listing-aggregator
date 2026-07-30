@@ -127,8 +127,10 @@ router.get('/groups', authenticate, async (req, res) => {
   }
   try {
     const groups = await whatsappService.getGroups(req.userId);
+    if (res.headersSent) return;
     res.json({ success: true, data: { groups } });
   } catch (err) {
+    if (res.headersSent) return;
     res.status(500).json({ success: false, error: 'Could not load groups. Please try again.' });
   }
 });
