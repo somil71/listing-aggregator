@@ -370,7 +370,7 @@ class WhatsAppService {
 
     const child = spawn(
       process.execPath,
-      [bridgePath, userId, authDir, CHROME_EXECUTABLE || ''],
+      ['--max-old-space-size=100', bridgePath, userId, authDir, CHROME_EXECUTABLE || ''],
       {
         // Inherit stderr so bridge "[bridge] qr" debug lines reach our logs.
         stdio: ['ignore', 'ignore', 'inherit'],

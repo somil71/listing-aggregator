@@ -842,6 +842,10 @@ const wppconnectConfig = {
     '--disable-session-crashed-bubble',
     '--no-first-run',
     '--no-default-browser-check',
+    '--disable-gpu',
+    '--no-zygote',
+    '--single-process',
+    '--js-flags="--max-old-space-size=150"',
   ],
 };
 
